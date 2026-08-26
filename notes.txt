@@ -1,0 +1,2002 @@
+
+
+Absolutely. This is the point where you should **stop looking at each `.py` file separately** and understand the project as **one complete computational system**.
+
+Our Mini GPT training mechanism is:
+
+> **Raw text → characters → token IDs → batches → embeddings → Transformer blocks → attention + FFN → logits → loss → backpropagation → weight updates → repeated training → checkpoint**
+
+And the important thing is that **all files in `src/` are connected into this one pipeline**.
+
+---
+
+# 1. First, see the entire project as one system
+
+Your project is:
+
+```text
+mini-gpt/
+│
+├── data/
+│   └── input.txt
+│
+├── src/
+│   ├── tokenizer.py
+│   ├── dataset.py
+│   ├── attention.py
+│   ├── transformer.py
+│   ├── model.py
+│   ├── train.py
+│   └── generate.py
+│
+├── checkpoints/
+│   └── best_model.pt
+│
+├── requirements.txt
+└── README.md
+```
+
+The most important thing to understand is:
+
+### `train.py` is the conductor.
+
+It imports the other components:
+
+```text id="6t7qjq"
+train.py
+   │
+   ├── tokenizer.py
+   │
+   ├── dataset.py
+   │
+   └── model.py
+          │
+          └── transformer.py
+                 │
+                 └── attention.py
+```
+
+So you don't execute every file independently.
+
+You execute:
+
+```bash
+python src/train.py
+```
+
+and `train.py` builds and connects the entire model.
+
+---
+
+# 2. Let's start from the raw data
+
+Our file:
+
+```text id="k6e4df"
+data/input.txt
+```
+
+contains something like:
+
+```text
+First Citizen:
+Before we proceed any further, hear me speak.
+```
+
+At this point, it's just **characters**.
+
+The computer doesn't yet have numerical representations for them.
+
+---
+
+# 3. `train.py` reads the text
+
+Inside `train.py`:
+
+```python
+with open(DATA_PATH, "r", encoding="utf-8") as f:
+    text = f.read()
+```
+
+Now:
+
+```text id="8q9w3x"
+input.txt
+     ↓
+Python string
+     ↓
+text
+```
+
+Conceptually:
+
+```text
+text =
+"First Citizen:\nBefore we proceed..."
+```
+
+We now have the entire training corpus in memory.
+
+---
+
+# 4. `train.py` creates the tokenizer
+
+Next:
+
+```python
+tokenizer = CharacterTokenizer(text)
+```
+
+This connects:
+
+```text id="8qjz1x"
+train.py
+   │
+   └──────→ tokenizer.py
+```
+
+The `CharacterTokenizer` class is defined in:
+
+```text
+src/tokenizer.py
+```
+
+---
+
+# 5. What does the tokenizer do?
+
+It looks at the entire text and finds every unique character.
+
+For example:
+
+```text
+First Citizen:
+```
+
+contains characters such as:
+
+```text
+F
+i
+r
+s
+t
+(space)
+C
+z
+e
+n
+:
+```
+
+Across the entire Shakespeare dataset there are approximately 65 unique characters.
+
+So we create a vocabulary:
+
+```text id="qpr9gm"
+Vocabulary
+
+' ' → 0
+'!' → 1
+'"' → 2
+'$' → 3
+'&' → 4
+...
+'A' → ...
+'B' → ...
+...
+'z' → ...
+```
+
+The exact IDs depend on the sorted character list.
+
+---
+
+# 6. Why do we need this mapping?
+
+Because the neural network doesn't understand:
+
+```text
+F
+i
+r
+s
+t
+```
+
+It needs numerical IDs.
+
+So:
+
+```text id="w0zj7m"
+"First"
+   ↓
+['F', 'i', 'r', 's', 't']
+   ↓
+[20, 43, 58, 61, 65]
+```
+
+Those integers are our **token IDs**.
+
+In our project:
+
+> **one character = one token**
+
+This is why we're calling it a **character-level tokenizer**.
+
+---
+
+# 7. `encode()` performs this conversion
+
+Inside `tokenizer.py`:
+
+```python
+def encode(self, text):
+    return [self.stoi[ch] for ch in text]
+```
+
+So:
+
+```text id="2q7jsh"
+Human-readable text
+        ↓
+     encode()
+        ↓
+Token IDs
+```
+
+For example:
+
+```text
+"cat"
+```
+
+could become:
+
+```text
+[39, 35, 52]
+```
+
+---
+
+# 8. The entire book becomes token IDs
+
+Now `train.py` creates:
+
+```python
+dataset = LanguageModelDataset(
+    text=text,
+    tokenizer=tokenizer,
+    block_size=BLOCK_SIZE
+)
+```
+
+This connects:
+
+```text id="d4ax1f"
+train.py
+   │
+   └────→ dataset.py
+              │
+              └── tokenizer.encode()
+```
+
+Inside `dataset.py`:
+
+```python
+encoded = tokenizer.encode(text)
+```
+
+So the **entire Shakespeare corpus** gets converted:
+
+```text
+Raw text
+   ↓
+Character tokenizer
+   ↓
+Millions of integer IDs
+```
+
+Something conceptually like:
+
+```text
+[20, 43, 58, 61, 65, 0, 12, 34, ...]
+```
+
+---
+
+# 9. These IDs are NOT embeddings yet
+
+This distinction is extremely important.
+
+At this point:
+
+```text
+[20, 43, 58, 61, 65]
+```
+
+are just **indices**.
+
+They don't mean:
+
+```text
+20-dimensional vector
+```
+
+or anything like that.
+
+They're simply saying:
+
+```text
+20 → character 'F'
+43 → character 'i'
+...
+```
+
+The neural network will convert these IDs into vectors later.
+
+---
+
+# 10. Train/validation split
+
+Inside `dataset.py`:
+
+```python
+split_index = int(train_ratio * len(self.data))
+```
+
+We divide:
+
+```text id="s5w7nq"
+Entire corpus
+     │
+     ├───────────────┐
+     ▼               ▼
+90% training      10% validation
+```
+
+Why?
+
+### Training data
+
+Used to update weights.
+
+### Validation data
+
+Used only to measure how well the model generalizes.
+
+---
+
+# 11. Now comes the most important dataset operation
+
+Suppose our encoded data is:
+
+```text id="qf0z9x"
+[A, B, C, D, E, F, G, H]
+```
+
+We choose:
+
+```text
+block_size = 8
+```
+
+Then:
+
+```text id="g8f0e8"
+X = [A, B, C, D, E, F, G, H]
+
+Y = [B, C, D, E, F, G, H, I]
+```
+
+The model's task is:
+
+```text
+A → B
+B → C
+C → D
+D → E
+...
+```
+
+This is **next-token prediction**.
+
+---
+
+# 12. Why are X and Y shifted?
+
+Because GPT learns:
+
+$$
+P(x_t | x_1,x_2,\dots,x_{t-1})
+$$
+
+Meaning:
+
+> Given everything I've seen so far, what comes next?
+
+For example:
+
+```text
+Input:
+The cat sa
+
+Target:
+he cat sat
+```
+
+At every position we're asking for the next token.
+
+---
+
+# 13. Batching
+
+We don't train on one sequence at a time.
+
+Suppose:
+
+```text
+batch_size = 16
+block_size = 128
+```
+
+Then:
+
+```text id="4qk2gu"
+X.shape = [16, 128]
+Y.shape = [16, 128]
+```
+
+Meaning:
+
+```text
+16 separate sequences
+×
+128 tokens each
+```
+
+This batch is created by:
+
+```python
+x, y = dataset.get_batch(
+    "train",
+    BATCH_SIZE
+)
+```
+
+So now the flow is:
+
+```text
+dataset.py
+    ↓
+random batch
+    ↓
+X, Y
+```
+
+---
+
+# 14. Now we enter `model.py`
+
+Inside `train.py`:
+
+```python
+model = MiniGPT(config).to(device)
+```
+
+This creates the actual neural network.
+
+`MiniGPT` is defined in:
+
+```text
+src/model.py
+```
+
+But `model.py` imports:
+
+```python
+from transformer import TransformerBlock
+```
+
+And `transformer.py` imports:
+
+```python
+from attention import CausalSelfAttention
+```
+
+So the dependency chain is:
+
+```text id="x0u3mz"
+model.py
+   ↓
+transformer.py
+   ↓
+attention.py
+```
+
+---
+
+# 15. What gets created inside MiniGPT?
+
+Our model contains:
+
+### Token embedding
+
+```python
+self.token_embedding
+```
+
+### Position embedding
+
+```python
+self.position_embedding
+```
+
+### Transformer blocks
+
+```python
+self.blocks
+```
+
+### Final LayerNorm
+
+```python
+self.final_layer_norm
+```
+
+### Language-model head
+
+```python
+self.lm_head
+```
+
+So:
+
+```text id="f2n8v5"
+MiniGPT
+│
+├── Token Embedding
+├── Position Embedding
+│
+├── Transformer Block 1
+├── Transformer Block 2
+├── Transformer Block 3
+├── Transformer Block 4
+│
+├── Final LayerNorm
+└── LM Head
+```
+
+---
+
+# 16. Now the actual training begins
+
+Inside `train.py`:
+
+```python
+x, y = dataset.get_batch(
+    "train",
+    BATCH_SIZE
+)
+```
+
+We have:
+
+```text id="t6e8m0"
+x = token IDs
+y = correct next-token IDs
+```
+
+Then:
+
+```python
+x = x.to(device)
+y = y.to(device)
+```
+
+Since you don't have a GPU:
+
+```text
+device = CPU
+```
+
+---
+
+# 17. We call the model
+
+This line:
+
+```python
+_, loss = model(x, y)
+```
+
+is extremely important.
+
+It invokes:
+
+```python
+MiniGPT.forward()
+```
+
+So now we enter:
+
+```text
+model.py
+```
+
+---
+
+# 18. First: token embeddings
+
+Our input:
+
+```text id="4u2rqs"
+x.shape = [B, T]
+```
+
+For example:
+
+```text
+[16, 128]
+```
+
+The token IDs go into:
+
+```python
+self.token_embedding(idx)
+```
+
+Suppose:
+
+```text
+token ID = 20
+```
+
+The embedding layer might contain:
+
+```text
+20 → [0.12, -0.45, 0.73, ...]
+```
+
+If:
+
+```text
+n_embd = 128
+```
+
+then every token becomes a **128-dimensional vector**.
+
+So:
+
+```text
+[B, T]
+   ↓
+[B, T, C]
+```
+
+For us:
+
+```text
+[16, 128]
+   ↓
+[16, 128, 128]
+```
+
+---
+
+# 19. Where did those embedding numbers come from?
+
+This is another crucial point.
+
+At the beginning, the embedding table is randomly initialized.
+
+For example:
+
+```text
+token 'F'
+    ↓
+[0.03, -0.11, 0.08, ...]
+```
+
+During training, these numbers are updated through backpropagation.
+
+So embeddings are **learned parameters**.
+
+The model gradually learns useful representations.
+
+---
+
+# 20. Position embeddings
+
+The Transformer also needs to know where each token occurs.
+
+So we create:
+
+```python
+position_embeddings = self.position_embedding(positions)
+```
+
+For positions:
+
+```text
+0
+1
+2
+3
+...
+127
+```
+
+we get vectors:
+
+```text
+position 0 → vector
+position 1 → vector
+position 2 → vector
+...
+```
+
+Then:
+
+```python
+x = token_embeddings + position_embeddings
+```
+
+So each token's representation contains:
+
+```text
+WHAT token?
++
+WHERE token?
+```
+
+---
+
+# 21. Now `x` enters Transformer Block 1
+
+This code:
+
+```python
+for block in self.blocks:
+    x = block(x)
+```
+
+is the connection between `model.py` and `transformer.py`.
+
+The first iteration:
+
+```text
+x₀
+ ↓
+TransformerBlock
+ ↓
+x₁
+```
+
+Then:
+
+```text
+x₁
+ ↓
+TransformerBlock
+ ↓
+x₂
+```
+
+and so on.
+
+---
+
+# 22. What happens inside `TransformerBlock`?
+
+Look at `transformer.py`.
+
+First:
+
+```python
+x = x + self.attention(
+    self.ln1(x)
+)
+```
+
+So:
+
+```text id="1imr7k"
+x
+│
+▼
+LayerNorm
+│
+▼
+Attention
+│
+▼
++
+▲
+│
+original x
+```
+
+This is the **first sub-layer**.
+
+---
+
+# 23. Now we enter `attention.py`
+
+The input has shape:
+
+```text
+[B, T, C]
+```
+
+For example:
+
+```text
+[16, 128, 128]
+```
+
+We calculate Q, K and V:
+
+```python
+q, k, v = self.qkv(x).chunk(3, dim=-1)
+```
+
+Remember:
+
+$$
+Q=XW_Q
+$$
+
+$$
+K=XW_K
+$$
+
+$$
+V=XW_V
+$$
+
+The matrices `WQ`, `WK`, `WV` are **learnable neural-network weights**.
+
+---
+
+# 24. Multi-head attention
+
+Suppose:
+
+```text
+n_embd = 128
+n_heads = 4
+```
+
+Then:
+
+```text
+head_dim = 128 / 4 = 32
+```
+
+We reshape:
+
+```text
+[B, T, 128]
+```
+
+into:
+
+```text
+[B, 4, T, 32]
+```
+
+So we're creating four attention heads.
+
+Each head can learn different relationships.
+
+---
+
+# 25. Attention scores
+
+We calculate:
+
+$$
+QK^T
+$$
+
+This gives:
+
+```text
+[B, Heads, T, T]
+```
+
+For us:
+
+```text
+[16, 4, 128, 128]
+```
+
+The final two dimensions mean:
+
+```text
+Which token?
+      ↕
+Which token should it attend to?
+```
+
+---
+
+# 26. Causal mask
+
+Because we're building GPT, a token cannot see future tokens.
+
+So:
+
+```text
+      A B C D
+
+A     ✓ ✗ ✗ ✗
+B     ✓ ✓ ✗ ✗
+C     ✓ ✓ ✓ ✗
+D     ✓ ✓ ✓ ✓
+```
+
+The future positions are replaced with:
+
+```text
+-inf
+```
+
+before softmax.
+
+Therefore their probability becomes approximately zero.
+
+---
+
+# 27. Softmax
+
+We then calculate:
+
+```python
+attention_weights = F.softmax(
+    attention_scores,
+    dim=-1
+)
+```
+
+Now instead of arbitrary scores, we have probabilities.
+
+Conceptually:
+
+```text
+token C:
+
+A → 0.20
+B → 0.50
+C → 0.30
+D → 0.00
+```
+
+So C is paying:
+
+```text
+20% attention to A
+50% attention to B
+30% attention to itself
+0% attention to future D
+```
+
+---
+
+# 28. Attention combines information
+
+Then:
+
+```python
+output = attention_weights @ v
+```
+
+This means:
+
+> Take information from V according to the attention weights.
+
+So each token representation is updated using information from other tokens.
+
+This is the core mechanism that lets Transformers model relationships between tokens.
+
+---
+
+# 29. Heads are combined
+
+After each head has performed attention:
+
+```text
+[B, Heads, T, HeadDim]
+```
+
+becomes:
+
+```text
+[B, T, C]
+```
+
+Then:
+
+```python
+output = self.proj(output)
+```
+
+applies another learnable linear transformation.
+
+We return to `transformer.py`.
+
+---
+
+# 30. Residual connection
+
+Back in:
+
+```text
+transformer.py
+```
+
+we have:
+
+```python
+x = x + self.attention(
+    self.ln1(x)
+)
+```
+
+So:
+
+```text
+original representation
+        +
+attention information
+        ↓
+new representation
+```
+
+This is called a **residual connection**.
+
+---
+
+# 31. Feed Forward Network
+
+Next:
+
+```python
+x = x + self.feed_forward(
+    self.ln2(x)
+)
+```
+
+The FFN does:
+
+```text
+128
+ ↓
+512
+ ↓
+GELU
+ ↓
+128
+```
+
+because:
+
+```text
+4 × n_embd = 512
+```
+
+This gives the network additional nonlinear transformation capacity.
+
+---
+
+# 32. One complete Transformer block
+
+So:
+
+```text
+x
+│
+▼
+LayerNorm
+│
+▼
+Causal Multi-Head Self-Attention
+│
+▼
+Residual Add
+│
+▼
+LayerNorm
+│
+▼
+Feed Forward
+│
+▼
+Residual Add
+│
+▼
+output
+```
+
+That's one Transformer block.
+
+---
+
+# 33. Then the same happens four times
+
+Our configuration:
+
+```python
+n_layers = 4
+```
+
+means:
+
+```text
+Embedding
+   ↓
+Block 1
+   ↓
+Block 2
+   ↓
+Block 3
+   ↓
+Block 4
+```
+
+Every block receives the previous block's output.
+
+---
+
+# 34. Final LayerNorm
+
+After the final block:
+
+```python
+x = self.final_layer_norm(x)
+```
+
+We normalize the final representation.
+
+---
+
+# 35. Language-model head
+
+Then:
+
+```python
+logits = self.lm_head(x)
+```
+
+This is a linear layer:
+
+```text
+128-dimensional representation
+          ↓
+65 vocabulary scores
+```
+
+So:
+
+```text
+[B, T, 128]
+       ↓
+[B, T, 65]
+```
+
+Each position now has a score for every possible character.
+
+---
+
+# 36. What are logits?
+
+Suppose the vocabulary contains:
+
+```text
+65 characters
+```
+
+At one position, the model might output:
+
+```text
+'a' → 2.1
+'b' → -0.4
+'c' → 0.8
+'d' → 1.7
+...
+```
+
+These are **logits**.
+
+Higher logit = model currently thinks that token is more likely.
+
+---
+
+# 37. Now comes the loss
+
+We have:
+
+```text
+logits
+```
+
+and we already had:
+
+```text
+targets
+```
+
+from `dataset.py`.
+
+We calculate:
+
+```python
+loss = F.cross_entropy(...)
+```
+
+The loss compares:
+
+```text
+Model prediction
+       VS
+Correct next token
+```
+
+For every position in every sequence in the batch.
+
+---
+
+# 38. Why do we have 128 predictions?
+
+Remember:
+
+```text
+X:
+
+A B C D E F G H
+```
+
+The model produces:
+
+```text
+prediction for A → B
+prediction for B → C
+prediction for C → D
+...
+```
+
+So one sequence of 128 tokens gives us approximately **128 simultaneous next-token prediction tasks**.
+
+And with:
+
+```text
+batch_size = 16
+```
+
+we have roughly:
+
+```text
+16 × 128
+```
+
+prediction positions contributing to the loss.
+
+---
+
+# 39. Now the forward pass is finished
+
+Our entire forward pass was:
+
+```text
+Token IDs
+   ↓
+Token Embeddings
+   ↓
+Position Embeddings
+   ↓
+Transformer Block 1
+   ↓
+Transformer Block 2
+   ↓
+Transformer Block 3
+   ↓
+Transformer Block 4
+   ↓
+LayerNorm
+   ↓
+LM Head
+   ↓
+Logits
+   ↓
+Cross Entropy
+   ↓
+Loss
+```
+
+At this point, **no weights have been updated yet**.
+
+We've only calculated how wrong the model currently is.
+
+---
+
+# 40. Now backpropagation starts
+
+In `train.py`:
+
+```python
+loss.backward()
+```
+
+This is where the magic of deep learning happens.
+
+PyTorch has been tracking the operations used to calculate the loss.
+
+It can therefore calculate:
+
+> How much did each parameter contribute to the error?
+
+It computes gradients such as:
+
+$$
+\frac{\partial Loss}{\partial W_Q}
+$$
+
+$$
+\frac{\partial Loss}{\partial W_K}
+$$
+
+$$
+\frac{\partial Loss}{\partial W_V}
+$$
+
+and gradients for:
+
+* token embeddings
+* position embeddings
+* attention weights
+* FFN weights
+* LayerNorm parameters
+* output layer
+
+etc.
+
+---
+
+# 41. Then the optimizer updates the weights
+
+We have:
+
+```python
+optimizer.step()
+```
+
+Our optimizer is:
+
+```python
+torch.optim.AdamW
+```
+
+Conceptually:
+
+```text
+old weight
+     ↓
+gradient
+     ↓
+optimizer
+     ↓
+new weight
+```
+
+So:
+
+```text
+WQ
+WK
+WV
+Embedding
+FFN
+LM head
+...
+```
+
+all get adjusted.
+
+---
+
+# 42. Then we repeat
+
+The loop:
+
+```python
+for iteration in range(MAX_ITERS):
+```
+
+does this repeatedly:
+
+```text
+1. Get batch
+       ↓
+2. Forward pass
+       ↓
+3. Calculate loss
+       ↓
+4. Backpropagation
+       ↓
+5. Update weights
+       ↓
+6. Repeat
+```
+
+Our configuration has:
+
+```text
+MAX_ITERS = 3000
+```
+
+So we're performing 3000 training iterations.
+
+---
+
+# 43. What does one iteration actually mean?
+
+One iteration ≠ one token.
+
+One iteration means approximately:
+
+```text
+16 sequences
+×
+128 tokens
+```
+
+are processed in one batch.
+
+Therefore the model gets many prediction examples from each training iteration.
+
+And because we randomly select different starting positions each time, we expose the model to many different chunks of the corpus.
+
+---
+
+# 44. Validation
+
+Every:
+
+```text
+EVAL_INTERVAL = 300
+```
+
+steps, we calculate:
+
+```text
+training loss
+validation loss
+```
+
+without updating weights.
+
+We use:
+
+```python
+model.eval()
+```
+
+and:
+
+```python
+@torch.no_grad()
+```
+
+because we only want to measure performance.
+
+---
+
+# 45. Best model checkpoint
+
+If:
+
+```text
+current validation loss
+<
+previous best validation loss
+```
+
+we execute:
+
+```python
+torch.save(...)
+```
+
+and create:
+
+```text
+checkpoints/best_model.pt
+```
+
+So the checkpoint represents a **snapshot of the learned parameters at the point where validation performance was best**.
+
+---
+
+# 46. Now let's understand every file's responsibility
+
+This is the mental map I want you to remember.
+
+### `tokenizer.py`
+
+**Question it answers:**
+
+> How do I convert text into numbers and numbers back into text?
+
+```text
+Text ↔ Token IDs
+```
+
+---
+
+### `dataset.py`
+
+**Question it answers:**
+
+> How do I turn those token IDs into training examples?
+
+```text
+Token IDs
+   ↓
+X + Y
+   ↓
+Batches
+```
+
+---
+
+### `attention.py`
+
+**Question it answers:**
+
+> How does each token gather information from previous tokens?
+
+```text
+X
+ ↓
+Q K V
+ ↓
+Attention
+ ↓
+Contextual representation
+```
+
+---
+
+### `transformer.py`
+
+**Question it answers:**
+
+> How do I construct one complete Transformer block?
+
+```text
+Attention
++
+FFN
++
+LayerNorm
++
+Residual
+```
+
+---
+
+### `model.py`
+
+**Question it answers:**
+
+> How do I assemble the entire GPT?
+
+```text
+Embedding
+ ↓
+Transformer Blocks
+ ↓
+LM Head
+ ↓
+Logits
+ ↓
+Loss
+```
+
+It also contains generation.
+
+---
+
+### `train.py`
+
+**Question it answers:**
+
+> How do I train the entire model?
+
+```text
+Dataset
+ ↓
+Model
+ ↓
+Loss
+ ↓
+Backpropagation
+ ↓
+Optimizer
+ ↓
+Checkpoint
+```
+
+---
+
+### `generate.py`
+
+**Question it answers:**
+
+> How do I use the trained model?
+
+```text
+Prompt
+ ↓
+Tokenize
+ ↓
+Model
+ ↓
+Next-token probability
+ ↓
+Sample
+ ↓
+Append
+ ↓
+Repeat
+ ↓
+Decode
+ ↓
+Text
+```
+
+---
+
+# 47. The dependency graph
+
+This is probably the **single most useful diagram** for your project:
+
+```text
+                         train.py
+                            │
+             ┌──────────────┼──────────────┐
+             │              │              │
+             ▼              ▼              ▼
+       tokenizer.py    dataset.py      model.py
+             ▲              │              │
+             │              │              ▼
+             │              │       transformer.py
+             │              │              │
+             │              │              ▼
+             │              │         attention.py
+             │              │
+             └──────────────┘
+```
+
+More precisely:
+
+```text
+train.py
+ │
+ ├── reads input.txt
+ │
+ ├── creates CharacterTokenizer
+ │        │
+ │        └── tokenizer.py
+ │
+ ├── creates LanguageModelDataset
+ │        │
+ │        └── dataset.py
+ │
+ └── creates MiniGPT
+          │
+          └── model.py
+                │
+                └── TransformerBlock
+                      │
+                      └── transformer.py
+                            │
+                            └── CausalSelfAttention
+                                  │
+                                  └── attention.py
+```
+
+---
+
+# 48. And `generate.py` is a separate path
+
+After training:
+
+```text
+checkpoints/best_model.pt
+             │
+             ▼
+       generate.py
+             │
+             ├── tokenizer.py
+             │
+             └── model.py
+                    │
+                    └── transformer.py
+                           │
+                           └── attention.py
+```
+
+Notice:
+
+**`generate.py` does not need `dataset.py`.**
+
+Because during inference, we aren't creating training targets.
+
+We just have:
+
+```text
+prompt
+ ↓
+predict next token
+ ↓
+predict next token
+ ↓
+...
+```
+
+---
+
+# 49. The complete lifecycle of ONE piece of data
+
+Let's follow one character all the way through.
+
+Suppose our input contains:
+
+```text
+cat
+```
+
+### Step 1 — Raw text
+
+```text
+"cat"
+```
+
+### Step 2 — Tokenization
+
+```text
+c → 39
+a → 35
+t → 52
+```
+
+### Step 3 — Dataset
+
+Maybe:
+
+```text
+X = [39, 35]
+Y = [35, 52]
+```
+
+### Step 4 — Embedding
+
+```text
+39 → vector
+35 → vector
+```
+
+### Step 5 — Position
+
+```text
+embedding + position
+```
+
+### Step 6 — Attention
+
+The representation of `a` can attend to `c` and itself.
+
+### Step 7 — Transformer blocks
+
+The representation is progressively transformed.
+
+### Step 8 — LM head
+
+The model produces:
+
+```text
+'a' → score
+'b' → score
+...
+'t' → score
+...
+```
+
+### Step 9 — Loss
+
+The correct answer is `t`.
+
+The model gets penalized according to how unlikely it made `t`.
+
+### Step 10 — Backpropagation
+
+Gradients flow backward through:
+
+```text
+LM Head
+ ↓
+Transformer blocks
+ ↓
+Attention
+ ↓
+Embeddings
+```
+
+### Step 11 — Weight update
+
+The model parameters change slightly.
+
+### Step 12 — Repeat
+
+Eventually the model becomes better at predicting character sequences.
+
+---
+
+# 50. One final distinction: "knowledge" vs "data"
+
+Your `input.txt` **does not get stored inside `best_model.pt` as the textbook/book text itself**.
+
+The model sees the data during training and changes its parameters.
+
+So conceptually:
+
+```text
+input.txt
+   ↓
+Training
+   ↓
+Learned statistical patterns
+   ↓
+Model weights
+   ↓
+best_model.pt
+```
+
+That's why you can delete the training text after training and still use the trained model for generation, although keeping the tokenizer/vocabulary information is important for correct encoding/decoding.
+
+---
+
+# 51. The whole thing in one picture
+
+If you remember only one diagram from this project, remember this:
+
+```text
+                 data/input.txt
+                       │
+                       ▼
+                tokenizer.py
+                       │
+                 encode(text)
+                       │
+                       ▼
+                  Token IDs
+                       │
+                       ▼
+                 dataset.py
+                       │
+             ┌─────────┴─────────┐
+             │                   │
+             ▼                   ▼
+          Input X             Target Y
+             │
+             ▼
+              ┌────────────────────────────┐
+              │          model.py          │
+              │                            │
+              │ Token Embedding            │
+              │       +                    │
+              │ Position Embedding         │
+              │       ↓                    │
+              │ Transformer Block          │
+              │       ↓                    │
+              │ Transformer Block          │
+              │       ↓                    │
+              │ Transformer Block          │
+              │       ↓                    │
+              │ Transformer Block          │
+              │       ↓                    │
+              │ LayerNorm                  │
+              │       ↓                    │
+              │ LM Head                    │
+              └────────────┬───────────────┘
+                           │
+                           ▼
+                         Logits
+                           │
+                           │ compare with Y
+                           ▼
+                     Cross Entropy
+                           │
+                           ▼
+                         Loss
+                           │
+                           ▼
+                    loss.backward()
+                           │
+                           ▼
+                     Gradients
+                           │
+                           ▼
+                       AdamW
+                           │
+                           ▼
+                    Updated Weights
+                           │
+                           ▼
+                       Repeat
+                           │
+                           ▼
+                  best_model.pt
+```
+
+And inside every Transformer block:
+
+```text
+                   x
+                   │
+                   ▼
+               LayerNorm
+                   │
+                   ▼
+            Q ────┐
+            K ────┼──→ Self-Attention
+            V ────┘
+                   │
+                   ▼
+              Residual +
+                   │
+                   ▼
+               LayerNorm
+                   │
+                   ▼
+                  FFN
+                   │
+                   ▼
+              Residual +
+                   │
+                   ▼
+                output
+```
+
+### The most important mental model
+
+**Transformer ≠ a different kind of training.**
+
+It is still:
+
+> **Forward → Loss → Backpropagation → Gradient → Optimizer → Updated weights.**
+
+What is different is **the architecture used during the forward pass**.
+
+Instead of simply:
+
+```text
+Linear → ReLU → Linear
+```
+
+we have:
+
+```text
+Embedding
+→ Self-Attention
+→ Feed Forward
+→ Residual/Normalization
+→ repeated Transformer blocks
+→ Output
+```
+
+And because **attention, embeddings, LayerNorm, matrix multiplications, and FFNs are all differentiable operations**, PyTorch can connect all of them into one computation graph and propagate the error backward through the entire Transformer.
+
+That is the fundamental mechanism behind the Mini GPT you're building — and understanding this clearly is much more valuable than simply getting `best_model.pt` to appear.
